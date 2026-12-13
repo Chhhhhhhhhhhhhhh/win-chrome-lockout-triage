@@ -28,6 +28,35 @@ Works directly for **both humans** (copy-paste scripts) and **AI coding agents**
 
 ---
 
+## Copy-Paste Prompts for Your AI Agent
+
+Don't want to run scripts manually? Copy one of the prompts below directly into **Antigravity, Claude Code, Codex, WorkBuddy, Cursor, Cline, Trae, Qoder, or OpenCode**:
+
+### 1. Diagnose a Windows PIN `0xC0000234` Lockout (Read-Only)
+```text
+My Windows 11 lock screen showed "Your PIN isn't available (status: 0xc0000234, substatus: 0x0)" and only recovered after ~10-15 minutes.
+Follow the runbook in https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage (do NOT modify any Windows system files, registry keys, or Ngc folder):
+1. Run read-only checks on net accounts, ADSI BadPasswordAttempts/IsAccountLocked, HelloForBusiness/Operational (Event 7001), Winlogon/Operational (Event 2), installed Chrome version, and recent %TEMP%\playwright_chromiumdev_profile-* folders.
+2. Tell me whether this is an account lockout vs. PIN/TPM failure.
+3. If you lack Administrator privileges to read Security.evtx, give me a single read-only Admin PowerShell command to query Event IDs 4740 and 4625 so I can paste the output back for root-cause confirmation.
+```
+
+### 2. Fix Automation Scripts & Add Permanent Anti-Lockout Rules
+```text
+Using https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage, prevent Chromium 153+ blank-password probing (Event 4625 / 0xc000006a) from locking my Windows account again without changing any Windows system policies:
+1. Create and pre-seed %USERPROFILE%\.cache\playwright-chrome-profile\Local State (via scripts/init-chrome-profile.ps1).
+2. Scan my current workspace for Playwright / playwright-cli / Puppeteer / Selenium / headless chrome.exe calls that launch system Chrome with an ephemeral empty --user-data-dir, and switch them to bundled Chromium or the pre-seeded persistent profile.
+3. Add the global anti-lockout rule from references/agent-rules-template.md to all installed AI coding agents on my machine.
+4. Verify with scripts/verify-no-4625.ps1 that BadPasswordAttempts delta is 0.
+```
+
+### 3. Short Prompt (If Skill Is Already Installed)
+```text
+Use the win-chrome-lockout-triage skill to check if Chrome/Playwright automation triggered Event 4625 lockouts on my PC, fix any unsafe Chrome launch calls in this workspace, and verify BadPasswordAttempts stays 0. Do not modify Windows system files.
+```
+
+---
+
 ## Install as an Agent Skill
 
 ### Option 1: Universal Skills CLI (`npx skills`)

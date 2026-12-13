@@ -28,6 +28,35 @@
 
 ---
 
+## 直接丢给 AI Agent 的提示词（复制即用）
+
+不想手动敲命令？直接把下面任意一段提示词复制发给 **Antigravity、Claude Code、Codex、WorkBuddy、Cursor、Cline、Trae、Qoder 或 OpenCode**：
+
+### 1. 只读排查 PIN `0xC0000234` 锁号原因（不改系统文件）
+```text
+我的 Windows 11 锁屏报错“你的 PIN 不可用（状态：0xc0000234，子状态：0x0）”，重启后等了十几分钟才恢复。
+请参考 https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage 的排查流程（先不要更改任何 Windows 系统文件、注册表或 Ngc 目录）：
+1. 以只读方式检查 net accounts 锁定策略、当前用户的 ADSI BadPasswordAttempts/IsAccountLocked、HelloForBusiness/Operational（Event 7001）、Winlogon/Operational（Event 2）、系统 Chrome 版本以及 %TEMP% 下的 playwright_chromiumdev_profile-* 目录；
+2. 判断这究竟是账户被锁定还是 PIN/TPM 损坏；
+3. 如果当前终端没有管理员权限无法读取 Security 日志，请给我一条纯只读的管理员 PowerShell 命令查询 Event 4740 和 4625，我把结果发你以精确定位触发进程。
+```
+
+### 2. 一键修复项目脚本 + 给本机所有智能体补上防锁号规则
+```text
+请参考 https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage，在不修改任何 Windows 系统策略的前提下，彻底防止 Chrome 153+ 空密码探测（Event 4625 / 0xc000006a）再次把我的账户锁死：
+1. 运行 scripts/init-chrome-profile.ps1，初始化并预置 %USERPROFILE%\.cache\playwright-chrome-profile\Local State；
+2. 扫描当前工作区里使用 Playwright / playwright-cli / Puppeteer / Selenium 或直接命令行跑 chrome.exe --headless --print-to-pdf 的脚本，把用空白临时目录拉起系统 Chrome 的地方改为默认自带 Chromium 或复用上述预置持久化目录；
+3. 按 references/agent-rules-template.md 给本机已安装的所有 AI 智能体写入全局防锁号规则；
+4. 用 scripts/verify-no-4625.ps1 实测确认运行后 BadPasswordAttempts 增量为 0。
+```
+
+### 3. 已安装 Skill 时的简短口令
+```text
+用 win-chrome-lockout-triage 技能帮我只读排查是不是 Chrome/Playwright 自动化触发了 4625 锁号，顺便修复当前工作区里的不安全 Chrome 启动写法并验证 BadPasswordAttempts 增量为 0，不要改 Windows 系统文件。
+```
+
+---
+
 ## 安装为 Agent Skill
 
 ### 方式 1：使用通用 Skills CLI（`npx skills`）
