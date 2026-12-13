@@ -1,0 +1,13 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
+
+# Local test artifacts
+*.pdf
+*.tmp
+*.log
+__pycache__/
+node_modules/
