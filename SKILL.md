@@ -27,6 +27,11 @@ Activate this skill when:
 - Windows Security Event Log shows `Event ID 4625` (`LogonType = 2`, `SubStatus = 0xc000006a`) from `chrome.exe` or `Event ID 4740`.
 - Setting up Playwright, `playwright-cli`, Puppeteer, Selenium, or `chrome.exe --headless --print-to-pdf` on Windows 11.
 
+## Choose Workflow Mode
+
+- **Mode A — Incident Triage (user already hit `0xC0000234` / lockout)**: Follow **Step 1 → Step 2 (Admin Security log) → Fix & Prevention → Verification**.
+- **Mode B — Upfront Prevention (no lockout yet; hardening before automation)**: Check exposure (`net accounts` + system Chrome `>= 153`, or run Step 1), **skip Step 2** (no Admin Security log needed), and go directly to **Fix & Prevention → Verification**.
+
 ## Triage Workflow (Strictly Read-Only First)
 
 ### Step 1 — Run Non-Admin Read-Only Diagnostics
