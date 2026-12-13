@@ -30,29 +30,26 @@ Works directly for **both humans** (copy-paste scripts) and **AI coding agents**
 
 ## Copy-Paste Prompts for Your AI Agent
 
-Don't want to run scripts manually? Copy one of the prompts below directly into **Antigravity, Claude Code, Codex, WorkBuddy, Cursor, Cline, Trae, Qoder, or OpenCode**:
+Don't want to run scripts manually? Pick the prompt that matches your situation and paste it directly into **Antigravity, Claude Code, Codex, WorkBuddy, Cursor, Cline, Trae, Qoder, or OpenCode**:
 
-### 1. Diagnose a Windows PIN `0xC0000234` Lockout (Read-Only)
+### Scenario A: Already Hit PIN `0xC0000234` / Account Lockout (Diagnose + Fix)
 ```text
-My Windows 11 lock screen showed "Your PIN isn't available (status: 0xc0000234, substatus: 0x0)" and only recovered after ~10-15 minutes.
-Follow the runbook in https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage (do NOT modify any Windows system files, registry keys, or Ngc folder):
-1. Run read-only checks on net accounts, ADSI BadPasswordAttempts/IsAccountLocked, HelloForBusiness/Operational (Event 7001), Winlogon/Operational (Event 2), installed Chrome version, and recent %TEMP%\playwright_chromiumdev_profile-* folders.
-2. Tell me whether this is an account lockout vs. PIN/TPM failure.
-3. If you lack Administrator privileges to read Security.evtx, give me a single read-only Admin PowerShell command to query Event IDs 4740 and 4625 so I can paste the output back for root-cause confirmation.
+My Windows 11 lock screen showed "Your PIN isn't available (status: 0xc0000234, substatus: 0x0)" and recovered after ~10-15 minutes.
+Follow https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage (do NOT modify any Windows system files, registry keys, lockout policies, or the Ngc folder):
+1. Run read-only diagnostics first: check net accounts, ADSI BadPasswordAttempts/IsAccountLocked, HelloForBusiness/Operational (Event 7001), Winlogon/Operational (Event 2), installed Chrome version, and recent %TEMP%\playwright_chromiumdev_profile-* folders.
+2. Tell me whether this is an account lockout vs. PIN/TPM failure. If you lack Administrator privileges to read Security.evtx, give me a single read-only Admin PowerShell command to query Event IDs 4740 and 4625 so I can paste the output back to confirm the exact culprit.
+3. Once confirmed as Chromium 153+ blank-password probing (Event 4625 / 0xc000006a), initialize %USERPROFILE%\.cache\playwright-chrome-profile\Local State (scripts/init-chrome-profile.ps1), fix any unsafe Chrome launches in my workspace, add the global rule from references/agent-rules-template.md to all AI coding agents on my machine, and verify with scripts/verify-no-4625.ps1 that BadPasswordAttempts delta is 0.
 ```
 
-### 2. Fix Automation Scripts & Add Permanent Anti-Lockout Rules
+### Scenario B: Haven't Hit It Yet — Prevent It Upfront
 ```text
-Using https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage, prevent Chromium 153+ blank-password probing (Event 4625 / 0xc000006a) from locking my Windows account again without changing any Windows system policies:
-1. Create and pre-seed %USERPROFILE%\.cache\playwright-chrome-profile\Local State (via scripts/init-chrome-profile.ps1).
-2. Scan my current workspace for Playwright / playwright-cli / Puppeteer / Selenium / headless chrome.exe calls that launch system Chrome with an ephemeral empty --user-data-dir, and switch them to bundled Chromium or the pre-seeded persistent profile.
-3. Add the global anti-lockout rule from references/agent-rules-template.md to all installed AI coding agents on my machine.
-4. Verify with scripts/verify-no-4625.ps1 that BadPasswordAttempts delta is 0.
-```
-
-### 3. Short Prompt (If Skill Is Already Installed)
-```text
-Use the win-chrome-lockout-triage skill to check if Chrome/Playwright automation triggered Event 4625 lockouts on my PC, fix any unsafe Chrome launch calls in this workspace, and verify BadPasswordAttempts stays 0. Do not modify Windows system files.
+I use Playwright / browser automation / AI coding agents on Windows 11 and want to prevent Chrome 153+ blank-password probing (Event 4625 / 0xc000006a -> PIN 0xc0000234 lockout) before it happens.
+Follow https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage without modifying any Windows system files or security policies:
+1. Check if my PC is exposed (Windows local lockout policy via net accounts + installed Chrome version >= 153).
+2. Create and pre-seed %USERPROFILE%\.cache\playwright-chrome-profile\Local State (via scripts/init-chrome-profile.ps1).
+3. Scan my current workspace for Playwright / playwright-cli / Puppeteer / Selenium / headless chrome.exe calls that launch system Chrome with an ephemeral empty --user-data-dir, and switch them to bundled Chromium or the pre-seeded persistent profile.
+4. Install the global anti-lockout rule from references/agent-rules-template.md into all AI coding agents on my machine so future sessions never trigger Event 4625/4740.
+5. Verify with scripts/verify-no-4625.ps1 that BadPasswordAttempts delta is 0.
 ```
 
 ---
