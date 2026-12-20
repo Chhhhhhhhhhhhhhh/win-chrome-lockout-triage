@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import features from './chromium-features.cjs';
 
 const CHROMIUM_EPOCH_OFFSET_US = 11644473600000000n;
 const DEFAULT_CHROME_PROFILE = path.join(os.homedir(), '.cache', 'playwright-chrome-profile');
@@ -45,6 +46,10 @@ export async function launchSafeBrowser({
     args = [],
     profileDir = useSystemChrome ? DEFAULT_CHROME_PROFILE : undefined,
 } = {}) {
+    const channel = useSystemChrome ? { channel: 'chrome' } : {};
+    const flags = process.platform === 'win32'
+        ? await features.launchFlags(chromium, { headless, args, ...channel })
+        : { args };
     // Keep bundled jobs isolated by default. Never downgrade a system Chrome profile.
     const temporary = parallelSafe || !profileDir;
     const targetDir = temporary
@@ -64,9 +69,9 @@ export async function launchSafeBrowser({
     try {
         ensureSeededLocalState(targetDir);
         context = await chromium.launchPersistentContext(targetDir, {
-            ...(useSystemChrome ? { channel: 'chrome' } : {}),
+            ...channel,
             headless,
-            args,
+            ...flags,
         });
         const page = context.pages()[0] ?? await context.newPage();
         return { page, close };

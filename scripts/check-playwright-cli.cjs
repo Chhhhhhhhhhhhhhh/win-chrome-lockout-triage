@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { parseArgs } = require('node:util');
+const { verifyFlags } = require('../examples/chromium-features.cjs');
 
 async function main() {
     const { values } = parseArgs({ options: {
@@ -59,6 +60,8 @@ async function main() {
     if (pm?.os_password_blank !== false || typeof pm.os_password_last_changed !== 'string' ||
             !/^[1-9][0-9]{16}$/.test(pm.os_password_last_changed))
         throw Error('Missing or invalid password cache in Local State.');
+    await verifyFlags(fromCli('playwright-core').chromium, browser.launchOptions);
+    console.log('One --disable-features switch preserves driver defaults and both Autofill exclusions.');
     console.log('Configuration checked only. No launch performed or Security events checked.');
 }
 

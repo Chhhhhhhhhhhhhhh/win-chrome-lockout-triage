@@ -36,6 +36,37 @@ class ProfileTests(unittest.TestCase):
             chromium.launch.assert_not_called()
             chromium.launch_persistent_context.return_value.close.assert_called_once()
 
+    @unittest.skipUnless(os.name == "nt", "Windows Autofill mitigation")
+    def test_python_launcher_preserves_driver_and_custom_switches(self):
+        with patch.object(launcher, "sync_playwright") as factory:
+            launch = factory.return_value.__enter__.return_value.chromium.launch_persistent_context
+            with launcher.safe_browser_page(
+                profile_dir=self.directory, use_system_chrome=True,
+                args=["--lang=zh-CN", "--disable-features=Extra,AutofillAmbientAutofill"],
+            ):
+                options = launch.call_args.kwargs
+                self.assertEqual(options["channel"], "chrome")
+                self.assertIn("--lang=zh-CN", options["args"])
+                switches = [s for s in options["args"] if s.startswith("--disable-features=")]
+                self.assertEqual(len(switches), 1)
+                flags = switches[0].split("=", 1)[1].split(",")
+                for name in ("Extra", "AutofillAiWalletPrivatePasses", "AutofillAmbientAutofill"):
+                    self.assertEqual(flags.count(name), 1)
+                original, = options["ignore_default_args"]
+                self.assertTrue(original.startswith("--disable-features="))
+                self.assertTrue(set(original.split("=", 1)[1].split(",")).issubset(flags))
+
+    @unittest.skipUnless(os.name == "nt", "Windows Autofill mitigation")
+    def test_conflicting_feature_request_stops_before_launch(self):
+        with patch.object(launcher, "sync_playwright") as factory:
+            with self.assertRaisesRegex(ValueError, "Autofill"):
+                with launcher.safe_browser_page(
+                    profile_dir=self.directory,
+                    args=["--enable-features=Other,AutofillAiWalletPrivatePasses<Trial"],
+                ):
+                    self.fail("unexpected browser launch")
+            factory.assert_not_called()
+
     def test_bad_state_is_never_overwritten(self):
         self.state.write_bytes(b"{broken")
         with self.assertRaises(ValueError):

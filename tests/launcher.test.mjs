@@ -12,7 +12,11 @@ fs.mkdirSync(stub, { recursive: true });
 fs.writeFileSync(path.join(stub, 'index.js'), 'exports.chromium = {};');
 const copy = path.join(root, 'launcher.mjs');
 fs.copyFileSync(new URL('../examples/safe_playwright.mjs', import.meta.url), copy);
+const helper = new URL('../examples/chromium-features.cjs', import.meta.url);
+fs.copyFileSync(helper, path.join(root, 'chromium-features.cjs'));
 const { chromium } = await import(pathToFileURL(path.join(stub, 'index.js')));
+const original = '--disable-features=DriverFeature,KeepThisOne';
+chromium._connection = { toImpl: () => ({ defaultArgs: async () => [original, '--other-default'] }) };
 const { launchSafeBrowser, ensureSeededLocalState } = await import(pathToFileURL(copy));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -36,6 +40,34 @@ test('malformed state stays intact', () => {
     assert.throws(() => ensureSeededLocalState(root));
     assert.equal(fs.readFileSync(file, 'utf8'), '{broken');
 });
+
+test('merges installed and supplied feature lists once without touching other arguments',
+    { skip: process.platform !== 'win32' }, async () => {
+        const args = ['--lang=fr', '--disable-features=One,DriverFeature',
+            '--disable-features=Two,AutofillAmbientAutofill', '--enable-features=Third'];
+        const input = [...args];
+        chromium.launchPersistentContext = async (dir, options) => {
+            assert.deepEqual(options.ignoreDefaultArgs, [original]);
+            const merged = options.args.filter(a => a.startsWith('--disable-features='));
+            assert.equal(merged.length, 1);
+            assert.deepEqual(merged[0].split('=')[1].split(',').sort(),
+                ['AutofillAiWalletPrivatePasses', 'AutofillAmbientAutofill', 'DriverFeature',
+                    'KeepThisOne', 'One', 'Two']);
+            assert.ok(options.args.includes('--lang=fr'));
+            assert.ok(options.args.includes('--enable-features=Third'));
+            return { pages: () => [{}], close: async () => {} };
+        };
+        const job = await launchSafeBrowser({ args, profileDir: path.join(root, 'flags') });
+        await job.close();
+        assert.deepEqual(args, input);
+    });
+
+test('stops if installed driver defaults cannot be inspected',
+    { skip: process.platform !== 'win32' }, async (t) => {
+        t.mock.method(chromium._connection, 'toImpl', () => null);
+        chromium.launchPersistentContext = async () => assert.fail('must not start');
+        await assert.rejects(launchSafeBrowser({ profileDir: path.join(root, 'unknown') }), /defaults/i);
+    });
 
 test('the same page and prepared profile last for the whole job', async () => {
     const profileDir = path.join(root, 'serial');

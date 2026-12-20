@@ -46,7 +46,28 @@ test('CLI preflight distinguishes channel, revision and profile without launchin
     fs.writeFileSync(path.join(cwd, 'Local State'), JSON.stringify({
         password_manager: { os_password_blank: false, os_password_last_changed: '13441632698039462' },
     }));
-    const configured = check('--config', config);
+    // A valid cache alone must not bypass the feature check.
+    const unguarded = check('--config', config);
+    assert.notEqual(unguarded.status, 0);
+    assert.match(unguarded.log, /Autofill/);
+    const preset = JSON.parse(fs.readFileSync(new URL('../examples/playwright-cli-0.1.17.json', import.meta.url)));
+    const options = preset.browser.launchOptions;
+    options.executablePath = executablePath;
+    preset.browser.userDataDir = cwd;
+    fs.writeFileSync(config, JSON.stringify(preset));
+    const configured = check('--config', config, '--browser=chromium');
     assert.equal(configured.status, 0, configured.log);
     assert.ok(configured.log.includes(executablePath));
+    for (const change of [
+        { ignoreDefaultArgs: true },
+        { ignoreDefaultArgs: ['--disable-features=StaleBuild'] },
+        { args: [...options.args, '--disable-features=Other'] },
+        { args: [...options.args, '--enable-features=AutofillAmbientAutofill'] },
+        { args: ['--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill'] },
+        { args: [options.args[0].replace(',AutofillAmbientAutofill', '')] },
+    ]) {
+        preset.browser.launchOptions = { ...options, ...change };
+        fs.writeFileSync(config, JSON.stringify(preset));
+        assert.notEqual(check('--config', config).status, 0, JSON.stringify(change));
+    }
 });

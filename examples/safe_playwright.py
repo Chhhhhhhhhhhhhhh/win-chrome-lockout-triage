@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -14,6 +16,26 @@ from playwright.sync_api import Page, sync_playwright
 
 CHROMIUM_EPOCH_OFFSET_US = 11_644_473_600_000_000
 DEFAULT_CHROME_PROFILE = Path.home() / ".cache" / "playwright-chrome-profile"
+
+
+def launch_flags(args: list[str], headless: bool, channel: dict[str, str]) -> dict:
+    """Use the same driver that Python Playwright uses, without launching Chrome."""
+    if os.name != "nt":
+        return {"args": args}
+    from playwright._impl._driver import compute_driver_executable
+
+    node, cli = compute_driver_executable()
+    helper = Path(__file__).with_name("chromium-features.cjs")
+    result = subprocess.run(
+        [node, str(helper), str(Path(cli).parent)],
+        input=json.dumps({"args": args, "headless": headless, **channel}),
+        capture_output=True, encoding="utf-8", timeout=20,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip() or "Cannot inspect Playwright defaults")
+    flags = json.loads(result.stdout)
+    return {"args": flags["args"], "ignore_default_args": flags["ignoreDefaultArgs"]}
 
 
 def chromium_now_us() -> str:
@@ -63,15 +85,16 @@ def safe_browser_page(
     if use_system_chrome and profile_dir is None:
         profile_dir = DEFAULT_CHROME_PROFILE
 
+    channel = {"channel": "chrome"} if use_system_chrome else {}
+    flags = launch_flags(list(args or []), headless, channel)
     with contextlib.ExitStack() as stack:
         if parallel_safe or profile_dir is None:
             directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="pw-chrome-seeded-"))
             profile_dir = Path(directory)
         target = ensure_seeded_local_state(profile_dir)
         playwright = stack.enter_context(sync_playwright())
-        channel = {"channel": "chrome"} if use_system_chrome else {}
         context = playwright.chromium.launch_persistent_context(
-            str(target), headless=headless, args=list(args or []), **channel
+            str(target), headless=headless, **flags, **channel
         )
         stack.callback(context.close)
         yield context.pages[0] if context.pages else context.new_page()

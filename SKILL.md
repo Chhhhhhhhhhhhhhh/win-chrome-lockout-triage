@@ -38,7 +38,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/check-security-462
 
 Compare time, account, process path and PID with launch records. `4625` with logon type 2 and substatus `0xc000006a` is consistent with a rejected password. Distinguish system `chrome.exe`, bundled `chrome.exe` and `chrome-headless-shell.exe`. Check for `4740` on the same account and other sources of failures such as services, remote logons or scheduled tasks. Redact personal paths and identifiers before sharing. See [technical references](./references/root-cause.md).
 
-## 3. Review launch choices
+## 3. Apply the Windows Autofill workaround and review launch choices
+
+For a new Windows desktop Chromium process used for QA, screenshots or PDF export, merge
+`AutofillAiWalletPrivatePasses` and `AutofillAmbientAutofill` into a **single**
+`--disable-features` list. With no existing list, the argument is
+`--disable-features=AutofillAiWalletPrivatePasses,AutofillAmbientAutofill`.
+Preserve other defaults and user flags. Avoid duplicate switches and `ignoreDefaultArgs: true`.
+Keep [chromium-features.cjs](./examples/chromium-features.cjs) next to the Python and Node examples.
+If the job needs those features enabled, use a disposable test environment.
+
+This follows [Chromium #541310282](https://issues.chromium.org/issues/541310282#comment16),
+[the media test change](https://github.com/chromium/chromium/commit/6ee1626275778a5ce47b4d4dea84f90a680848e4)
+and [Playwright #43036](https://github.com/microsoft/playwright/issues/43036#issuecomment-7779970225).
+Treat it as a temporary mitigation. The closed Playwright report does not establish that an
+upstream browser fix shipped. Retain profile precautions and session reuse.
 
 1. Reuse one verified session across the job. Inspect retries and parallel processes. Avoid unprepared, empty user-data directories for any Chromium build. A failure was reported with bundled full Chromium 151. The separate headless shell needs its own evidence.
 2. In Python and Node Playwright, prefer a verified bundled build. Stop on a launch error. See [Python](./examples/safe_playwright.py) and [Node](./examples/safe_playwright.mjs) for prepared temporary and persistent contexts.
@@ -46,16 +60,19 @@ Compare time, account, process path and PID with launch records. `4625` with log
 4. For a password-protected local account, prepare only a dedicated automation directory after closing the browser. Keep different builds and workers separate. Use `launch_persistent_context` / `launchPersistentContext`, `--profile` or `--user-data-dir` with the same absolute path. Never edit a personal profile.
 
 ```powershell
-# Default dedicated directory for system Chrome, only if required
-powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/init-chrome-profile.ps1
-# Separate example for the CLI's bundled build
+# After checking the target directory, prepare only the one needed for this CLI.
 $automationDir = Join-Path $env:USERPROFILE '.cache\pw-cft-1232'
+$cfg = (Resolve-Path ./examples/playwright-cli-0.1.17.json).Path
 powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/init-chrome-profile.ps1 -ProfileDir "$automationDir"
-node ./scripts/check-playwright-cli.cjs --browser=chromium "--profile=$automationDir"
+if ($LASTEXITCODE) { throw "Profile preparation failed" }
+node ./scripts/check-playwright-cli.cjs --browser=chromium "--config=$cfg" "--profile=$automationDir"
+if ($LASTEXITCODE) { throw "Review preflight before launching" }
 ```
 
 The final command inspects configuration without launching anything. For a different project's
 CLI, run it there with the absolute path to the script and use `--cli-dir` for a non-default package location.
+Use the same `--browser`, `--config` and `--profile` for the actual job. If system Chrome is
+specifically required, use its own `%USERPROFILE%\.cache\playwright-chrome-profile` directory.
 If a prepared directory was implicated, preserve evidence before changing it. Check actual path expansion,
 timestamp type and Windows password changes. Cache age alone does not justify a refresh. Older
 `-Force` implementations replace the entire file. See [agent rules](./references/agent-rules-template.md).
