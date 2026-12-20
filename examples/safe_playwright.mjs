@@ -1,15 +1,11 @@
 /**
- * Safe Playwright browser launcher for Windows 11 + Chrome 153+ (Node.js ESM).
- *
- * Strategy:
- *   1. Try Playwright's bundled Chromium first (no `channel: 'chrome'`).
- *   2. If unavailable or `useSystemChrome: true`, launch system Chrome with a
- *      pre-seeded `Local State` profile so Chromium skips the LogonUser blank-password probe.
+ * Playwright on Windows with dedicated profiles. Validate each build and mode locally.
+ * Keep the returned page for the whole job and call close() in a finally block.
  */
 
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { chromium } from 'playwright';
 
 const CHROMIUM_EPOCH_OFFSET_US = 11644473600000000n;
@@ -22,26 +18,23 @@ export function chromiumNowUs() {
 export function ensureSeededLocalState(profileDir = DEFAULT_CHROME_PROFILE) {
     fs.mkdirSync(profileDir, { recursive: true });
     const localStatePath = path.join(profileDir, 'Local State');
-
-    let data = {};
     if (fs.existsSync(localStatePath)) {
-        try {
-            data = JSON.parse(fs.readFileSync(localStatePath, 'utf-8'));
-        } catch {
-            data = {};
+        const data = JSON.parse(fs.readFileSync(localStatePath, 'utf8').replace(/^\uFEFF/, ''));
+        const pm = data?.password_manager;
+        if (pm?.os_password_blank !== false || typeof pm.os_password_last_changed !== 'string' ||
+                !/^[1-9][0-9]{16}$/.test(pm.os_password_last_changed)) {
+            throw Error('Invalid cache. Close the browser and check the automation profile with scripts/init-chrome-profile.ps1 -ProfileDir.');
         }
+        return profileDir;
     }
 
-    data.password_manager = data.password_manager || {};
-    const pm = data.password_manager;
-    if (pm.os_password_blank !== false || !pm.os_password_last_changed) {
-        pm.had_biometrics_available = true;
-        pm.is_biometric_avaliable = true; // Chromium's actual key spelling
-        pm.os_password_blank = false;
-        pm.os_password_last_changed = chromiumNowUs();
-        fs.writeFileSync(localStatePath, JSON.stringify(data, null, 2), 'utf-8');
-    }
-
+    const password_manager = {
+        had_biometrics_available: true,
+        is_biometric_avaliable: true, // Chromium's key spelling
+        os_password_blank: false,
+        os_password_last_changed: chromiumNowUs(),
+    };
+    fs.writeFileSync(localStatePath, JSON.stringify({ password_manager }), { flag: 'wx' });
     return profileDir;
 }
 
@@ -50,38 +43,35 @@ export async function launchSafeBrowser({
     parallelSafe = false,
     headless = true,
     args = [],
-    profileDir = DEFAULT_CHROME_PROFILE,
+    profileDir = useSystemChrome ? DEFAULT_CHROME_PROFILE : undefined,
 } = {}) {
-    if (!useSystemChrome) {
+    // Keep bundled jobs isolated by default. Never downgrade a system Chrome profile.
+    const temporary = parallelSafe || !profileDir;
+    const targetDir = temporary
+        ? fs.mkdtempSync(path.join(os.tmpdir(), 'pw-chrome-seeded-'))
+        : profileDir;
+
+    let context;
+    async function close() {
         try {
-            const browser = await chromium.launch({ headless, args });
-            const page = await browser.newPage();
-            return { page, close: () => browser.close() };
-        } catch {
-            // Fall through to persistent seeded system Chrome if bundled binary is missing
+            await context?.close();
+        } finally {
+            if (temporary)
+                fs.rmSync(targetDir, { recursive: true, force: true, maxRetries: 3 });
         }
     }
 
-    let tempDir = null;
-    const targetDir = parallelSafe
-        ? (tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-chrome-seeded-')))
-        : profileDir;
-
-    ensureSeededLocalState(targetDir);
-    const context = await chromium.launchPersistentContext(targetDir, {
-        channel: 'chrome',
-        headless,
-        args,
-    });
-    const page = context.pages()[0] || (await context.newPage());
-
-    return {
-        page,
-        close: async () => {
-            await context.close();
-            if (tempDir) {
-                fs.rmSync(tempDir, { recursive: true, force: true });
-            }
-        },
-    };
+    try {
+        ensureSeededLocalState(targetDir);
+        context = await chromium.launchPersistentContext(targetDir, {
+            ...(useSystemChrome ? { channel: 'chrome' } : {}),
+            headless,
+            args,
+        });
+        const page = context.pages()[0] ?? await context.newPage();
+        return { page, close };
+    } catch (error) {
+        await close();
+        throw error;
+    }
 }

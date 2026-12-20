@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Read-only diagnostic script for Windows PIN 0xC0000234 / local account lockout
-    potentially triggered by Chromium 153+ blank-password probing (Event 4625 / 4740).
+    potentially associated with Chromium automation (Event 4625 / 4740).
 .DESCRIPTION
     Works without Administrator privileges for SAM lockout policy, live ADSI counters,
     Windows Hello (HelloForBusiness), Winlogon auth codes, installed Chrome version,
@@ -11,11 +11,14 @@
     Lookback window in hours for event logs (default: 6).
 .PARAMETER UserName
     Local username to inspect (defaults to current user).
+.PARAMETER ProfileDir
+    Dedicated browser user-data directory to inspect without starting the browser.
 #>
 [CmdletBinding()]
 param(
     [int]$Hours = 6,
-    [string]$UserName = $env:USERNAME
+    [string]$UserName = $env:USERNAME,
+    [string]$ProfileDir = (Join-Path $env:USERPROFILE '.cache\playwright-chrome-profile')
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -48,7 +51,7 @@ try {
     Write-Output "ADSI lookup failed: $($_.Exception.Message)"
 }
 
-Write-Output "=== 3. SYSTEM CHROME VERSION ==="
+Write-Output "=== 3. BROWSER INVENTORY AND AUTOMATION PROFILE ==="
 $chromeCandidates = @(
     "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
     "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
@@ -58,15 +61,52 @@ $chromeFound = $false
 foreach ($path in $chromeCandidates) {
     if (Test-Path $path) {
         $ver = (Get-Item $path).VersionInfo.ProductVersion
-        $major = if ($ver -match '^(\d+)') { [int]$matches[1] } else { 0 }
-        $affected = ($major -ge 153)
         Write-Output ("Chrome Path : {0}" -f $path)
-        Write-Output ("Version     : {0} (Chromium 153+ blank-password probe: {1})" -f $ver, $affected)
+        Write-Output ("Version     : {0}" -f $ver)
         $chromeFound = $true
         break
     }
 }
 if (-not $chromeFound) { Write-Output "System Google Chrome not found in standard paths." }
+
+$browserRoot = $env:PLAYWRIGHT_BROWSERS_PATH
+if (-not $browserRoot) { $browserRoot = Join-Path $env:LOCALAPPDATA 'ms-playwright' }
+if ($browserRoot -eq '0') {
+    Write-Output 'Package-local Playwright install. Check the exact package in use.'
+} else {
+    Write-Output "Playwright cache: $browserRoot"
+    Get-ChildItem -LiteralPath $browserRoot -Directory -Filter 'chromium*' |
+        ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory } |
+        ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -File -Filter '*.exe' } |
+        Where-Object { $_.Name -in 'chrome.exe', 'chrome-headless-shell.exe', 'headless_shell.exe' } |
+        ForEach-Object { Write-Output ("  {0} {1}" -f $_.FullName, $_.VersionInfo.ProductVersion) }
+}
+Write-Output 'Installed versions alone do not identify the selected executable or predict 4625.'
+
+$statePath = Join-Path $ProfileDir 'Local State'
+Write-Output "Profile: $statePath"
+if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+    try {
+        $raw = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 -ErrorAction Stop
+        $pm = (ConvertFrom-Json -InputObject $raw -ErrorAction Stop).password_manager
+        $stamp = $pm.os_password_last_changed
+        $valid = $pm.os_password_blank -is [bool] -and !$pm.os_password_blank -and
+            $stamp -is [string] -and $stamp -cmatch '^[1-9][0-9]{16}$'
+        Write-Output "CacheFormatValid=$valid"
+        if ($valid -and $adsiUser) {
+            $age = $adsiUser.InvokeGet('PasswordAge')
+            if ($null -ne $age) {
+                $changed = [DateTime]::UtcNow.AddSeconds(-$age)
+                $cached = [DateTime]::FromFileTimeUtc([int64]$stamp * 10)
+                Write-Output ("EstimatedPasswordChangeAfterCache={0} (approximate, second precision)" -f ($changed -gt $cached))
+            }
+        }
+    } catch {
+        Write-Output 'Cache or password age could not be inspected. No profile changes made.'
+    }
+} else {
+    Write-Output 'Local State missing or inaccessible.'
+}
 
 Write-Output "`n=== 4. WINDOWS HELLO (HelloForBusiness/Operational Event 7001) ==="
 $helloEvents = Get-WinEvent -FilterHashtable @{
@@ -87,7 +127,7 @@ if ($helloEvents) {
             SoftwareLockoutCounter = $cnt
         }
     } | Format-Table -AutoSize
-    Write-Output "Hint: Status 0xC0000234 + SoftwareLockoutCounter=0 means the underlying Windows account was locked (NOT a broken PIN/TPM)."
+    Write-Output "Hint: Status 0xC0000234 indicates account lockout. Check Security events to identify the caller."
 } else {
     Write-Output "No HelloForBusiness 7001 errors in the last $Hours hour(s)."
 }
@@ -105,7 +145,7 @@ if ($wlEvents) {
         $meaning = switch ($code) {
             '0'    { 'Success' }
             '1909' { 'ERROR_ACCOUNT_LOCKED_OUT (0xC0000234)' }
-            '1326' { 'ERROR_LOGON_FAILURE (wrong PIN/password; not locked)' }
+            '1326' { 'ERROR_LOGON_FAILURE (check credentials and account state)' }
             default { 'Other' }
         }
         [PSCustomObject]@{ Time = $_.TimeCreated; Result = $code; Meaning = $meaning }
@@ -128,7 +168,7 @@ Write-Output "=== 7. SECURITY LOG (EVENT 4740 & 4625) ==="
 if ($isAdmin) {
     $secScript = Join-Path $PSScriptRoot "check-security-4625.ps1"
     if (Test-Path $secScript) {
-        & $secScript -Hours $Hours
+        & $secScript -Hours $Hours -UserName $UserName
     }
 } else {
     Write-Output "Not running as Administrator; Security.evtx cannot be read in this shell."

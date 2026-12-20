@@ -53,6 +53,7 @@ $rows = $events | ForEach-Object {
         SourceIP    = $d['IpAddress']
         Workstation = if ($_.Id -eq 4740) { $d['TargetDomainName'] } else { $d['WorkstationName'] }
         Process     = $d['ProcessName']
+        ProcessId   = $d['ProcessId']
         AuthPkg     = $d['AuthenticationPackageName']
     }
 } | Where-Object {
@@ -64,8 +65,13 @@ if (-not $rows) {
     exit 0
 }
 
-$rows | Format-Table -AutoSize
+# The process path distinguishes a system installation from the Playwright cache.
+# A wide table can silently truncate it on an ordinary terminal.
+$rows | Format-List
 
-$chromeHits = @($rows | Where-Object { $_.Id -eq 4625 -and $_.SubStatus -ieq '0xc000006a' -and $_.Process -match 'chrome\.exe$' })
+$chromeHits = @($rows | Where-Object {
+    $_.Id -eq 4625 -and $_.LogonType -eq '2' -and $_.SubStatus -ieq '0xc000006a' -and
+        $_.Process -match '(^|[\\/])(chrome|chromium|chrome-headless-shell|headless_shell)\.exe$'
+})
 $lockouts   = @($rows | Where-Object { $_.Id -eq 4740 })
-Write-Output ("Summary: Total={0}, Chrome 4625 (0xc000006a)={1}, Lockouts (4740)={2}" -f @($rows).Count, $chromeHits.Count, $lockouts.Count)
+Write-Output ("Summary: Total={0}, Chromium-family 4625 (type 2, 0xc000006a)={1}, Lockouts (4740)={2}" -f @($rows).Count, $chromeHits.Count, $lockouts.Count)

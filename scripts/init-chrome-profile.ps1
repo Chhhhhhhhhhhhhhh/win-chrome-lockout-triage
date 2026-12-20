@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-    Creates and pre-seeds a reusable Chrome user-data-dir Local State file so
-    Chromium 153+ skips the blank-password LogonUser probe (Event 4625 / 0xc000006a).
+    Prepare a dedicated automation user-data directory while the browser is closed.
+    Use only for a password-protected local Windows account. This is a mitigation,
+    not a guarantee that a browser launch will produce no logon failures.
 .PARAMETER ProfileDir
-    Target Chrome user-data-dir path. Defaults to %USERPROFILE%\.cache\playwright-chrome-profile.
+    Defaults to %USERPROFILE%\.cache\playwright-chrome-profile.
 .PARAMETER Force
-    Overwrite or update password_manager keys even if Local State already exists.
+    Refresh the four cache entries, preserving other settings. No age-based expiry.
 #>
 [CmdletBinding()]
 param(
@@ -14,48 +15,60 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProfileDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProfileDir)
+[IO.Directory]::CreateDirectory($ProfileDir) | Out-Null
+$localStatePath = Join-Path $ProfileDir 'Local State'
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$existing = [IO.File]::Exists($localStatePath)
+$state = [PSCustomObject]@{}
 
-New-Item -ItemType Directory -Path $ProfileDir -Force | Out-Null
-$localStatePath = Join-Path $ProfileDir "Local State"
-
-# Chromium base::Time: microseconds since 1601-01-01T00:00:00Z (FILETIME / 10)
-$nowChromiumUs = ([int64]((Get-Date).ToUniversalTime().ToFileTimeUtc() / 10)).ToString()
-
-if ((Test-Path $localStatePath) -and (-not $Force)) {
-    $raw = Get-Content -Path $localStatePath -Raw -Encoding UTF8
-    $json = $raw | ConvertFrom-Json
-    if ($json.password_manager -and ($json.password_manager.os_password_blank -eq $false) -and $json.password_manager.os_password_last_changed) {
-        Write-Output "Local State is already seeded: $localStatePath"
-        Write-Output "Use -Force to refresh os_password_last_changed (e.g. after changing your Windows password)."
-        exit 0
+if ($existing) {
+    # Never treat a read/parse error as an empty profile, even with -Force.
+    $raw = [IO.File]::ReadAllText($localStatePath, $utf8)
+    if ($raw -notmatch '^\s*\{') { throw 'Local State must be a JSON object.' }
+    $options = @{}
+    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
+        $options.DateKind = 'String'
     }
-    # Merge into existing Local State without clobbering other Chrome settings
-    $pm = [PSCustomObject]@{
-        had_biometrics_available = $true
-        is_biometric_avaliable   = $true
-        os_password_blank        = $false
-        os_password_last_changed = $nowChromiumUs
-    }
-    if ($json.PSObject.Properties['password_manager']) {
-        $json.password_manager = $pm
-    } else {
-        $json | Add-Member -NotePropertyName 'password_manager' -NotePropertyValue $pm
-    }
-    $out = $json | ConvertTo-Json -Depth 12
-    [System.IO.File]::WriteAllText($localStatePath, $out, [System.Text.UTF8Encoding]::new($false))
-    Write-Output "Updated password_manager cache in existing Local State: $localStatePath"
-    exit 0
+    $state = ConvertFrom-Json -InputObject $raw @options
 }
 
-$seed = [PSCustomObject]@{
-    password_manager = [PSCustomObject]@{
-        had_biometrics_available = $true
-        is_biometric_avaliable   = $true
-        os_password_blank        = $false
-        os_password_last_changed = $nowChromiumUs
-    }
-} | ConvertTo-Json -Depth 5
+if (-not $state.PSObject.Properties['password_manager']) {
+    $state | Add-Member -NotePropertyName password_manager -NotePropertyValue ([PSCustomObject]@{})
+}
+$pm = $state.password_manager
+if ($pm -isnot [System.Management.Automation.PSCustomObject]) {
+    throw 'Local State password_manager must be a JSON object.'
+}
 
-[System.IO.File]::WriteAllText($localStatePath, $seed, [System.Text.UTF8Encoding]::new($false))
-Write-Output "Seeded Local State successfully: $localStatePath"
-Write-Output "Reuse this path with Playwright launch_persistent_context, playwright-cli --profile, or chrome.exe --user-data-dir."
+$stamp = $pm.os_password_last_changed
+if (-not $Force -and $pm.os_password_blank -is [bool] -and !$pm.os_password_blank -and
+    $stamp -is [string] -and $stamp -cmatch '^[1-9][0-9]{16}$') {
+    Write-Output "Existing cache retained. Verify the actual launch separately: $localStatePath"
+    return
+}
+
+# Chromium base::Time is an int64 stored as a decimal STRING, in microseconds since 1601.
+$nowUs = [Math]::Floor([decimal][DateTime]::UtcNow.ToFileTimeUtc() / 10)
+$cache = @{
+    had_biometrics_available = $true
+    is_biometric_avaliable   = $true
+    os_password_blank        = $false
+    os_password_last_changed = $nowUs.ToString('0', [Globalization.CultureInfo]::InvariantCulture)
+}
+$pm | Add-Member -NotePropertyMembers $cache -Force
+
+# Serialize first and replace only after the complete write succeeds.
+$outputJson = ConvertTo-Json -InputObject $state -Depth 100 -Compress -WarningAction Stop
+$tempPath = Join-Path $ProfileDir ([IO.Path]::GetRandomFileName())
+try {
+    [IO.File]::WriteAllText($tempPath, $outputJson, $utf8)
+    if ($existing) {
+        [IO.File]::Replace($tempPath, $localStatePath, [NullString]::Value)
+    } else {
+        [IO.File]::Move($tempPath, $localStatePath)
+    }
+} finally {
+    if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
+}
+Write-Output "Prepared automation profile. Verify the actual launch separately: $localStatePath"
