@@ -1,4 +1,4 @@
-# Technical Root Cause: Chromium 153+ Blank-Password Probe & Windows 11 Lockout
+# Chromium automation and Windows local account lockout
 
 ## 1. Error Codes Reference
 
@@ -7,74 +7,91 @@
 | `0xC0000234` | `STATUS_ACCOUNT_LOCKED_OUT` | Lock screen PIN error, `HelloForBusiness/Operational` Event `7001` | Underlying Windows account is locked out |
 | `1909` | `ERROR_ACCOUNT_LOCKED_OUT` | `Winlogon/Operational` Event `2` | Win32 equivalent of `0xC0000234` |
 | `0xC000006D` | `STATUS_LOGON_FAILURE` | Security Event `4625` (`Status`), `HelloForBusiness` Event `7001` | General authentication failure |
-| `0xC000006A` | `STATUS_WRONG_PASSWORD` | Security Event `4625` (`SubStatus`) | Username is valid, password is wrong (blank string `""` in this bug) |
-| `1326` | `ERROR_LOGON_FAILURE` | `Winlogon/Operational` Event `2` | Wrong PIN/password (account is **not** locked) |
+| `0xC000006A` | `STATUS_WRONG_PASSWORD` | Security Event `4625` (`SubStatus`) | Wrong password. Event data does not reveal the attempted value |
+| `1326` | `ERROR_LOGON_FAILURE` | `Winlogon/Operational` Event `2` | Logon failed. Check the account state separately |
 | `4625` | An account failed to log on | `Security` Event Log | Individual failed auth attempt (`LogonType = 2` = Interactive) |
 | `4740` | A user account was locked out | `Security` Event Log | Account hit the SAM lockout threshold |
 
-## 2. Mechanism Inside Chromium (`password_manager_util_win.cc`)
+## 2. What Chromium checks
 
-In Chromium 153+ on Windows, `CheckBlankPasswordWithPrefs` in
-`chrome/browser/password_manager/password_manager_util_win.cc` checks whether the current local
-Windows user account has an empty password so the browser knows whether OS authentication prompts
-can protect stored credentials:
+The Windows implementation of `CheckBlankPasswordWithPrefs` is the same in
+[151.0.7922.34](https://github.com/chromium/chromium/blob/151.0.7922.34/chrome/browser/password_manager/password_manager_util_win.cc#L181-L301)
+and [159.0.8154.108](https://github.com/chromium/chromium/blob/159.0.8154.108/chrome/browser/password_manager/password_manager_util_win.cc#L181-L301).
+The presence of this code in a build does not establish that every startup calls it.
 
-```cpp
-LogonUser(username, L".", L"", LOGON32_LOGON_INTERACTIVE, ...);
-```
+1. For the relevant local-account path, Chromium reads `password_manager.os_password_blank` and
+   `password_manager.os_password_last_changed` from the browser's local preferences. A directory
+   without `Local State` lacks that stored result.
+2. Chromium estimates when the password changed by subtracting the age returned by
+   `NetUserGetInfo` from the current time. If the lookup fails, this function assumes the
+   password is nonblank and returns without probing.
+3. A positive cached timestamp at least as recent as the estimated password change suppresses
+   the check. Otherwise this code may call `LogonUser` with an empty password for the current
+   local user. With a nonempty password, a rejection may contribute to the lockout counter.
+4. The implementation adds one second to the estimated change time when updating preferences
+   to allow for rounding. This check contains **no seven-day expiration rule**.
 
-1. If the local Windows user has a password set, Windows rejects the empty-string password and logs
-   **Security Event `4625`** (`LogonType = 2`, `Status = 0xc000006d`, `SubStatus = 0xc000006a`,
-   `ProcessName = C:\Program Files\Google\Chrome\Application\chrome.exe`).
-2. Windows SAM increments `BadPasswordAttempts` by `+1`.
-3. Under normal interactive browsing, Chromium writes the outcome to `<user-data-dir>\Local State`:
-   ```json
-   {
-     "password_manager": {
-       "had_biometrics_available": true,
-       "is_biometric_avaliable": true,
-       "os_password_blank": false,
-       "os_password_last_changed": "13400000000000000"
-     }
-   }
-   ```
-   (Note the historical Chromium typo `is_biometric_avaliable`.)
-   Subsequent launches read this cache and skip `LogonUser` unless the Windows password change time
-   exceeds `os_password_last_changed`.
+Use a dedicated automation directory only for a local account known to have a password.
+The initializer writes the timestamp as a decimal **string** of microseconds since 1601 UTC.
+The historical `is_biometric_avaliable` spelling comes from Chromium's
+[preference names](https://github.com/chromium/chromium/blob/159.0.8154.108/components/password_manager/core/common/password_manager_pref_names.h#L138-L150).
+The two biometric entries in the seed do not participate in the timestamp comparison.
+Never put actual passwords in a profile or a diagnostic report.
 
-## 3. Why Browser Automation Triggers Account Lockout
+## 3. What selected the browser
 
-- Browser automation frameworks and CLI flags routinely spin up **fresh, empty temporary
-  `--user-data-dir` profiles** on every launch:
-  - Playwright: `chromium.launch(channel="chrome")` → `%TEMP%\playwright_chromiumdev_profile-XXXXXX`
-  - `playwright-cli`: `playwright-cli open --browser=chrome` (without `--profile=...`)
-  - Headless Chrome CLI: `chrome.exe --headless=new --user-data-dir="<new-empty-dir>" --print-to-pdf=...`
-  - Puppeteer / Selenium: launching system `chrome.exe` with ephemeral temp user-data directories
-- Because every fresh directory lacks `Local State`, every cold start emits another `4625`.
+The [CLI 0.1.17 manifest](https://github.com/microsoft/playwright-cli/blob/v0.1.17/package.json)
+pins `playwright-core@1.62.0-alpha-1783623505000`. For that revision:
 
-## 4. Windows 11 Default SAM Lockout Policy (`10 / 10 / 10`)
+- The [CLI resolver](https://github.com/microsoft/playwright/blob/9fb36027c64c8edcf08bf06f618b3ca97a7b0d97/packages/playwright-core/src/tools/mcp/config.ts#L145-L269)
+  merges global and project configuration, environment and CLI overrides. With no browser or
+  channel override it selects `chrome`. Specifying `--profile` only changes storage.
+- `--browser=chromium` maps to `chrome-for-testing`, an
+  [alias](https://github.com/microsoft/playwright/blob/9fb36027c64c8edcf08bf06f618b3ca97a7b0d97/packages/playwright-core/src/server/registry/index.ts#L597)
+  for the [full Chromium executable](https://github.com/microsoft/playwright/blob/9fb36027c64c8edcf08bf06f618b3ca97a7b0d97/packages/playwright-core/src/server/chromium/chromium.ts#L417-L425).
+  The [pinned revision](https://github.com/microsoft/playwright/blob/9fb36027c64c8edcf08bf06f618b3ca97a7b0d97/packages/playwright-core/browsers.json#L3-L16)
+  is `1232`. Another Playwright installation can use `1234` in the same browser cache.
+- With no channel override, the headless Playwright library can choose the separate
+  [Chromium headless shell](https://playwright.dev/docs/browsers#chromium-headless-shell).
+  Directly launching full `chrome.exe --headless=new` does not test that executable.
 
-Starting with Windows 11 22H2, local accounts ship with a built-in anti-brute-force lockout policy
-visible via `net accounts`:
+Record the exact executable, mode, effective directory and installed package for each result.
+Do not infer safety from the brand, major version, presence in `ms-playwright` or a successful page load.
 
-- **Lockout threshold**: `10` bad attempts
-- **Lockout observation window**: `10` minutes (`600` seconds)
-- **Lockout duration**: `10` minutes (`600` seconds)
+## 4. Reading the incident
 
-Two subtle behaviors explain why users get blindsided:
-1. **Inactivity reset timer**: `BadPasswordAttempts` resets to `0` only after 10 minutes with **no**
-   new failed logon. Launches spread across >10 total minutes (e.g., 10 launches over 12 minutes,
-   each 1–3 minutes apart) still accumulate to 10 and trigger Event `4740`.
-2. **Silent while signed in & persistent across reboot**: Reaching Event `4740` does **not** kick
-   you out of an active desktop session. You only notice when you lock the screen and try to unlock
-   with PIN (`0xC0000234`). Rebooting does **not** clear SAM's lockout timestamp — you must wait
-   out the remaining lockout duration (10 minutes from Event `4740`).
+In [issue #1](https://github.com/Chhhhhhhhhhhhhhh/win-chrome-lockout-triage/issues/1) the first two
+failures were **7 min 27 s** apart. The next gap was 16 min 4 s. The reported log contains three
+failures and no `4740`. Do not infer that the counter reset between all three launches.
 
-## 5. Fast Distinction: Account Lockout vs. Broken PIN/TPM
+The report associates the second failure with Chrome 159 using a previously prepared directory.
+The reported `Local State` modification time precedes the failure by 20 seconds. Neither that time
+nor the file contents seen later identify the exact profile read by the failing PID. Check the
+following before refreshing:
 
-Check `Microsoft-Windows-HelloForBusiness/Operational` Event `7001`:
-- **`Authentication Error Status: 0xC0000234` + `Software Lockout Counter: 0`** → PIN container and
-  TPM are healthy; the Windows account itself is locked. Wait out the lockout duration and fix the
-  source of `4625` events. **Do not delete `Ngc`.**
-- **`Software Lockout Counter > 0`** or TPM initialization errors (`5000` / `8002` failures) → Actual
-  Windows Hello / TPM issue unrelated to this bug.
+- Match the job, target user, PID, executable and event time. Retain the exact expanded
+  `--user-data-dir` argument. PowerShell uses `$env:USERPROFILE` and cmd.exe uses `%USERPROFILE%`.
+- While the directory is offline, inspect the cache **types** and compare the timestamp with
+  the estimated password-change time using `diagnose-lockout.ps1 -ProfileDir`. A later snapshot
+  cannot reconstruct what was read by a past process.
+- If the evidence remains ambiguous, mark the cause unresolved. Avoid repeated cold starts
+  on the affected account. Redact user identifiers and never publish `Local State`.
+
+## 5. What the Windows evidence can establish
+
+Use `net accounts` for the machine's effective threshold, reset interval and lockout duration.
+The reported machine used 10 attempts and ten minutes for each interval. A lockout may first
+become apparent when unlocking an existing desktop session.
+
+- Microsoft documents [4625](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4625)
+  as a failed logon. Type 2, substatus `0xc000006a` and a matching caller support the hypothesis.
+  A PID, process path and time help distinguish a browser job from other password failures.
+- [4740](https://learn.microsoft.com/en-us/windows/security/threat-protection/auditing/event-4740)
+  records an account lockout. Correlate it with the same target account. Check log coverage,
+  retention and auditing if events are absent.
+- A sampled `BadPasswordAttempts` change cannot identify the caller. Equal samples can miss
+  an intermediate failure or a later asynchronous event. A failed or missing browser command
+  provides no launch evidence.
+- Hello status `0xC0000234` or Winlogon result `1909` points to an account lockout.
+  Check the cause before considering unrelated PIN or TPM repairs. Leave `Ngc` and security
+  policies intact.

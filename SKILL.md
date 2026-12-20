@@ -1,100 +1,74 @@
 ---
 name: win-chrome-lockout-triage
 description: >-
-  Diagnose and prevent Windows "Your PIN isn't available (status: 0xc0000234, substatus: 0x0)"
-  and local account lockouts (Event ID 4625 SubStatus 0xc000006a / Event ID 4740) triggered by
-  Chromium 153+ (chrome.exe) blank-password probing during browser automation (Playwright,
-  playwright-cli, Puppeteer, Selenium, or headless chrome.exe --print-to-pdf). Use whenever a
-  Windows user reports PIN 0xc0000234, unexpected account lockout, Event 4625 from chrome.exe,
-  or before running burst headless Chrome automation on Windows.
+  Diagnose Windows PIN status 0xC0000234, local account lockouts and Security events
+  4625 (0xc000006a) or 4740 during Chromium automation. Use for read-only incident
+  triage or prevention before Playwright, playwright-cli, Puppeteer, Selenium or
+  headless Chrome PDF jobs on Windows. Includes bundled Chromium and system Chrome.
 ---
 
-# Windows Chrome Automation Lockout Triage (`0xC0000234` / Event `4625` / `4740`)
+# Windows Chrome automation lockout triage
 
-This skill guides safe, read-only root-cause triage and non-destructive prevention when Windows
-11 local accounts lock out (`0xC0000234` / `STATUS_ACCOUNT_LOCKED_OUT`) after running browser
-automation tools against system Google Chrome (`153+`).
+Stop repeated launches if failed logons appear. Leave Windows account policy, Windows Hello,
+`Ngc` and the registry intact. Avoid reproducing a failure on an active user account.
+Run toolkit scripts from this skill's directory unless otherwise indicated.
 
-> **Golden Rule**: Never delete `C:\Windows\ServiceProfiles\LocalService\AppData\Local\Microsoft\Ngc`,
-> never reset Windows Hello PIN, and never disable Windows' `net accounts` lockout policy before
-> confirming the root cause.
+## Choose the workflow
 
-## When to Use
+- **Incident** — For a PIN error, a lockout or a suspected failed logon, check the current state and historical events first. Identify the caller before attributing a failure to Chromium.
+- **Prevention** — Review policy, the actual launch configuration and existing evidence. Skip incident reconstruction if there is no incident. Use read-only checks before considering a live test.
 
-Activate this skill when:
-- Windows lock screen shows: *"Something went wrong and your PIN isn't available (status: 0xc0000234, substatus: 0x0)"* (Chinese: *"出现问题，你的PIN 不可用（状态：0xc0000234，子状态：0x0）"*).
-- Restarting Windows does not fix the PIN immediately, and it recovers automatically after ~10–15 minutes.
-- Windows Security Event Log shows `Event ID 4625` (`LogonType = 2`, `SubStatus = 0xc000006a`) from `chrome.exe` or `Event ID 4740`.
-- Setting up Playwright, `playwright-cli`, Puppeteer, Selenium, or `chrome.exe --headless --print-to-pdf` on Windows 11.
-
-## Choose Workflow Mode
-
-- **Mode A — Incident Triage (user already hit `0xC0000234` / lockout)**: Follow **Step 1 → Step 2 (Admin Security log) → Fix & Prevention → Verification**.
-- **Mode B — Upfront Prevention (no lockout yet; hardening before automation)**: Check exposure (`net accounts` + system Chrome `>= 153`, or run Step 1), **skip Step 2** (no Admin Security log needed), and go directly to **Fix & Prevention → Verification**.
-
-## Triage Workflow (Strictly Read-Only First)
-
-### Step 1 — Run Non-Admin Read-Only Diagnostics
-Execute [scripts/diagnose-lockout.ps1](./scripts/diagnose-lockout.ps1) in PowerShell:
+## 1. Check the current state without a browser launch
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ./scripts/diagnose-lockout.ps1 -Hours 6
+powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/diagnose-lockout.ps1 -Hours 6
 ```
 
-Interpret the key signals:
-1. **Account policy (`net accounts`)**: Check `Lockout threshold`, `Lockout duration`, `Lockout observation window` (Windows 11 22H2+ defaults to `10 / 10 / 10`).
-2. **Windows Hello (`HelloForBusiness/Operational` Event `7001`)**:
-   - `Authentication Error Status: 0xC0000234` with **`Software Lockout Counter: 0`** proves the PIN container and TPM are healthy — the underlying Windows account itself is locked.
-3. **Winlogon (`Winlogon/Operational` Event `2`)**:
-   - `Result 1909` = `ERROR_ACCOUNT_LOCKED_OUT` (persists across reboot until lockout duration expires).
-   - `Result 1326` = wrong password/PIN (confirms lockout has already cleared).
-4. **Live SAM state (ADSI, no admin needed)**:
-   - Inspect `BadPasswordAttempts` and `IsAccountLocked` for the current user.
-5. **Chrome version & ephemeral profiles**:
-   - System Chrome `>= 153` plus `%TEMP%\playwright_chromiumdev_profile-*` directories strongly indicates the Chromium blank-password probe.
+- Read the effective threshold, observation window and lockout duration from `net accounts`. Inspect `IsAccountLocked` and `BadPasswordAttempts`. A clean snapshot cannot rule out earlier failures.
+- `0xC0000234` in Hello event 7001 or Winlogon result 1909 points to an account lockout. A software counter of zero does not verify TPM health. Result 1326 alone cannot establish when a lockout cleared.
+- Record browser and CLI versions, full path, launch mode, user-data directory and worker count. Use `-ProfileDir` to check the intended directory. A cache format check cannot establish which directory Chrome actually read.
 
-### Step 2 — Confirm Culprit in Windows Security Log (Admin, Read-Only)
-Reading `Security.evtx` requires an elevated PowerShell. If not elevated, ask the user to run
-[scripts/check-security-4625.ps1](./scripts/check-security-4625.ps1) in an **Administrator PowerShell**:
+## 2. Correlate incident evidence
+
+In an elevated PowerShell, query the affected local user. Substitute the target name if the elevated account differs. If access is unavailable, supply this read-only command and label the evidence gap.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ./scripts/check-security-4625.ps1 -Hours 4
+powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/check-security-4625.ps1 -Hours 4 -UserName "$env:USERNAME"
 ```
 
-**Confirmed Chromium Blank-Password Probe Signature**:
-- Multiple `Event ID 4625` entries with `LogonType = 2`, `Status = 0xc000006d`, `SubStatus = 0xc000006a`, `Process = ...\chrome.exe`, `SourceIP = -`.
-- Reaching the lockout threshold (default 10 failures with `< 10 min` gaps) triggers `Event ID 4740`.
-- **If `SourceIP` is an external/LAN IP or `Process` is NOT `chrome.exe`**, stop assuming Chrome — investigate RDP/SMB brute force, cached credentials, scheduled tasks, or local services instead.
+Compare time, account, process path and PID with launch records. `4625` with logon type 2 and substatus `0xc000006a` is consistent with a rejected password. Distinguish system `chrome.exe`, bundled `chrome.exe` and `chrome-headless-shell.exe`. Check for `4740` on the same account and other sources of failures such as services, remote logons or scheduled tasks. Redact personal paths and identifiers before sharing. See [technical references](./references/root-cause.md).
 
-For full technical internals (`password_manager_util_win.cc` / `CheckBlankPasswordWithPrefs`), read [references/root-cause.md](./references/root-cause.md).
+## 3. Review launch choices
 
-## Fix & Prevention (Zero Windows System Changes)
-
-Apply these 3 rules to browser automation code and agent configurations:
-
-1. **Default to Playwright's bundled Chromium**:
-   - Omit `channel="chrome"` / `channel: 'chrome'` in Playwright.
-   - Omit `--browser=chrome` in `playwright-cli`.
-2. **Never cold-start system `chrome.exe` with a fresh empty `--user-data-dir`**:
-   - Pre-seed a reusable profile once with [scripts/init-chrome-profile.ps1](./scripts/init-chrome-profile.ps1):
-     ```powershell
-     powershell -ExecutionPolicy Bypass -File ./scripts/init-chrome-profile.ps1
-     ```
-   - Sequential runs: reuse `%USERPROFILE%\.cache\playwright-chrome-profile`:
-     - Playwright: `launch_persistent_context` / `launchPersistentContext` (see [examples/safe_playwright.py](./examples/safe_playwright.py) and [examples/safe_playwright.mjs](./examples/safe_playwright.mjs)).
-     - `playwright-cli`: pass `--profile=%USERPROFILE%\.cache\playwright-chrome-profile`.
-     - Headless CLI (`--print-to-pdf`): pass `--user-data-dir="%USERPROFILE%\.cache\playwright-chrome-profile"`.
-   - Parallel runs: pre-write `Local State` (`password_manager.os_password_blank = false`, `had_biometrics_available = true`, `is_biometric_avaliable = true`, current Chromium microsecond timestamp `os_password_last_changed`) into each isolated temporary `--user-data-dir` before launch.
-3. **Reuse a single browser session** across multi-step QA / screenshot / PDF jobs instead of burst cold-launching multiple browser processes.
-
-To install persistent rules across AI coding agents (Antigravity, Codex, Claude Code, WorkBuddy, Cursor, Cline, Trae, Qoder, OpenCode, Copilot), see [references/agent-rules-template.md](./references/agent-rules-template.md).
-
-## Verification (No Admin Required)
-
-Verify that a fixed automation command produces **zero** `LogonUser` failures using [scripts/verify-no-4625.ps1](./scripts/verify-no-4625.ps1):
+1. Reuse one verified session across the job. Inspect retries and parallel processes. Avoid unprepared, empty user-data directories for any Chromium build. A failure was reported with bundled full Chromium 151. The separate headless shell needs its own evidence.
+2. In Python and Node Playwright, prefer a verified bundled build. Stop on a launch error. See [Python](./examples/safe_playwright.py) and [Node](./examples/safe_playwright.mjs) for prepared temporary and persistent contexts.
+3. With `@playwright/cli` 0.1.17, omitting `--browser` defaults to system Chrome unless configuration overrides it. A profile alone leaves this choice unchanged. `--browser=chromium` maps to `chrome-for-testing`, revision 1232 for this package. Inspect the same CLI installation, project directory and flags with [check-playwright-cli.cjs](./scripts/check-playwright-cli.cjs). Stop on missing builds or unresolved settings. Other versions require their own checks.
+4. For a password-protected local account, prepare only a dedicated automation directory after closing the browser. Keep different builds and workers separate. Use `launch_persistent_context` / `launchPersistentContext`, `--profile` or `--user-data-dir` with the same absolute path. Never edit a personal profile.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File ./scripts/verify-no-4625.ps1 -Command "python your_script.py"
+# Default dedicated directory for system Chrome, only if required
+powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/init-chrome-profile.ps1
+# Separate example for the CLI's bundled build
+$automationDir = Join-Path $env:USERPROFILE '.cache\pw-cft-1232'
+powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/init-chrome-profile.ps1 -ProfileDir "$automationDir"
+node ./scripts/check-playwright-cli.cjs --browser=chromium "--profile=$automationDir"
 ```
 
-Expected result: `Delta = 0` (`BadPasswordAttempts` unchanged before and after execution).
+The final command inspects configuration without launching anything. For a different project's
+CLI, run it there with the absolute path to the script and use `--cli-dir` for a non-default package location.
+If a prepared directory was implicated, preserve evidence before changing it. Check actual path expansion,
+timestamp type and Windows password changes. Cache age alone does not justify a refresh. Older
+`-Force` implementations replace the entire file. See [agent rules](./references/agent-rules-template.md).
+
+## 4. Verify with minimal risk
+
+Prefer existing evidence or a disposable test environment. If a live test is appropriate, use a
+single trusted job which closes the browser, with a clean baseline and no other concurrent launches.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify-no-4625.ps1 -Command "python examples/safe_playwright.py"
+```
+
+A command failure, nonzero initial count, lockout or increase means stop. Do not retry to collect more
+failures. Report `Delta=0` only as an unchanged sample. Check Security events for the exact window
+and target process before recommending repeated launches. Report unverified combinations explicitly.
